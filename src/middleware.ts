@@ -266,6 +266,91 @@ export function filterOwnedCustomerRecords<T extends { customer_id?: string | nu
   );
 }
 
+/**
+ * Check whether a Razorpay payment or order belongs to one of the caller's
+ * customers. Used for refunds (which only carry a payment_id) and transfers
+ * (whose source may be a payment or an order).
+ */
+export async function isOwnedReference(
+  ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  referenceId: string,
+): Promise<boolean> {
+  const customerIds = new Set(
+    await getActorCustomerIds(ctx, getCustomerAccessOptions(options)),
+  );
+
+  if (referenceId.startsWith("pay_")) {
+    try {
+      const payment = await (options.razorpayClient!.payments as any).fetch(
+        referenceId,
+      );
+      return !!payment?.customer_id && customerIds.has(payment.customer_id);
+    } catch {
+      return false;
+    }
+  }
+
+  if (referenceId.startsWith("order_")) {
+    try {
+      const order = await (options.razorpayClient!.orders as any).fetch(
+        referenceId,
+      );
+      return !!order?.customer_id && customerIds.has(order.customer_id);
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+export async function assertRefundAccess(
+  ctx: GenericEndpointContext,
+  refundId: string,
+  options: RazorpayOptions,
+): Promise<any> {
+  let refund: any;
+  try {
+    refund = await (options.razorpayClient!.refunds as any).fetch(refundId);
+  } catch {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.REFUND_NOT_FOUND);
+  }
+
+  if (
+    !refund?.payment_id ||
+    !(await isOwnedReference(ctx, options, refund.payment_id))
+  ) {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.REFUND_NOT_FOUND);
+  }
+
+  return refund;
+}
+
+export async function assertTransferAccess(
+  ctx: GenericEndpointContext,
+  transferId: string,
+  options: RazorpayOptions,
+): Promise<any> {
+  let transfer: any;
+  try {
+    transfer = await (options.razorpayClient!.transfers as any).fetch(
+      transferId,
+    );
+  } catch {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.TRANSFER_FETCH_FAILED);
+  }
+
+  if (
+    !transfer?.source ||
+    !(await isOwnedReference(ctx, options, transfer.source))
+  ) {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.TRANSFER_FETCH_FAILED);
+  }
+
+  return transfer;
+}
+
 export const referenceMiddleware = (
   subscriptionOptions: SubscriptionOptions,
   action: AuthorizeReferenceAction,
