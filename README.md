@@ -256,7 +256,7 @@ By default, these endpoints are `SERVER_ONLY` (no HTTP route; `auth.api.*` from 
 - Orders: edit (list/payments remain HTTP)
 - Payments: edit (list remains HTTP)
 - Customers: create/edit, bank-account add/delete, token list/get/delete (customer get/list remain HTTP)
-- Subscription add-ons: create, link/unlink offer, delete add-on (add-on get/list remain HTTP)
+- Subscription add-ons: create, link/unlink offer, delete add-on, cancel pending update (add-on get/list remain HTTP)
 - Items: create/edit/delete (item get/list remain HTTP)
 - Plans: create (plan list/get remain HTTP)
 

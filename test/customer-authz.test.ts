@@ -19,6 +19,7 @@ type FakeRazorpayClient = {
   orders: Map<string, any>;
   refunds: Map<string, any>;
   transfers: Map<string, any>;
+  subscriptions: Map<string, any>;
   api: any;
 };
 
@@ -109,6 +110,10 @@ function createFakeRazorpayClient(): FakeRazorpayClient {
         status: "processed",
       },
     ],
+  ]);
+  const subscriptions = new Map<string, any>([
+    ["sub_1", { id: "sub_1", customer_id: "cust_1", status: "active" }],
+    ["sub_2", { id: "sub_2", customer_id: "cust_2", status: "active" }],
   ]);
   const calls: Call[] = [];
   let sequence = 0;
@@ -373,9 +378,39 @@ function createFakeRazorpayClient(): FakeRazorpayClient {
         };
       },
     },
+    subscriptions: {
+      fetch: async (id: string) => {
+        calls.push(["subscriptionFetch", id, null]);
+        const subscription = subscriptions.get(id);
+        if (!subscription) throw new Error(`Subscription ${id} not found`);
+        return subscription;
+      },
+      update: async (id: string, params: any) => {
+        calls.push(["subscriptionUpdate", id, params]);
+        const subscription = { ...(subscriptions.get(id) ?? { id }), ...params };
+        subscriptions.set(id, subscription);
+        return subscription;
+      },
+      deleteOffer: async (id: string, offerId: string) => {
+        calls.push(["subscriptionDeleteOffer", id, offerId]);
+        return { id, offerId };
+      },
+      createAddon: async (id: string, params: any) => {
+        calls.push(["subscriptionCreateAddon", id, params]);
+        return { id, addon: params };
+      },
+      pendingUpdate: async (id: string) => {
+        calls.push(["subscriptionPendingUpdate", id, null]);
+        return { id, pendingUpdate: true };
+      },
+      cancelScheduledChanges: async (id: string) => {
+        calls.push(["subscriptionCancelScheduledChanges", id, null]);
+        return { id, cancelled: true };
+      },
+    },
   };
 
-  return { calls, customers, invoices, payments, orders, refunds, transfers, api };
+  return { calls, customers, invoices, payments, orders, refunds, transfers, subscriptions, api };
 }
 
 function createTestAuth(fake: FakeRazorpayClient, createCustomerOnSignUp = true) {
@@ -966,9 +1001,9 @@ describe("invoice and payment endpoints enforce caller ownership", () => {
     const foreign = await auth.api.fetchInvoices({
       query: { subscriptionId: "sub_2" },
       headers: { cookie: alice.cookie },
-    });
-    expect(foreign.count).toBe(0);
-    expect(foreign.items).toEqual([]);
+    }).catch((error: unknown) => error);
+    expect(foreign).toBeInstanceOf(Error);
+    expect((foreign as any).statusCode).toBe(404);
 
     const own = await auth.api.fetchInvoices({
       query: { subscriptionId: "sub_1" },
@@ -1328,5 +1363,125 @@ describe("merchant writes are server-only", () => {
       );
       expect(res.status, path).toBe(200);
     }
+  });
+});
+
+describe("subscription offer/pending-update ownership", () => {
+  let fake: FakeRazorpayClient;
+  let auth: any;
+
+  beforeEach(() => {
+    fake = createFakeRazorpayClient();
+    auth = createTestAuth(fake);
+  });
+
+  async function setupUsers() {
+    const alice = await signUpAndGetSession(auth, "alice@example.com");
+    const bob = await signUpAndGetSession(auth, "bob@example.com");
+    expect(alice.customerId).toBe("cust_1");
+    expect(bob.customerId).toBe("cust_2");
+    return { alice, bob };
+  }
+
+  it("rejects mutating another user's subscription offers/add-on", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.linkOffer({
+        body: { subscriptionId: "sub_2", offerId: "off_1" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.deleteOffer({
+        body: { subscriptionId: "sub_2", offerId: "off_1" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.createSubscriptionAddon({
+        body: { subscriptionId: "sub_2", item: { id: "item_1" } },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      fake.calls.some(
+        ([method, id]) =>
+          [
+            "subscriptionUpdate",
+            "subscriptionDeleteOffer",
+            "subscriptionCreateAddon",
+          ].includes(method) && id === "sub_2",
+      ),
+    ).toBe(false);
+
+    await auth.api.linkOffer({
+      body: { subscriptionId: "sub_1", offerId: "off_1" },
+      headers: { cookie: alice.cookie },
+    });
+    await auth.api.deleteOffer({
+      body: { subscriptionId: "sub_1", offerId: "off_1" },
+      headers: { cookie: alice.cookie },
+    });
+    await auth.api.createSubscriptionAddon({
+      body: { subscriptionId: "sub_1", item: { id: "item_1" } },
+      headers: { cookie: alice.cookie },
+    });
+  });
+
+  it("rejects reading/cancelling another user's pending subscription update", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.fetchPendingUpdate({
+        query: { subscriptionId: "sub_2" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.cancelPendingUpdate({
+        body: { subscriptionId: "sub_2" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.fetchInvoices({
+        query: { subscriptionId: "sub_2" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      fake.calls.some(
+        ([method, id]) =>
+          [
+            "subscriptionPendingUpdate",
+            "subscriptionCancelScheduledChanges",
+          ].includes(method) && id === "sub_2",
+      ),
+    ).toBe(false);
+
+    await auth.api.fetchPendingUpdate({
+      query: { subscriptionId: "sub_1" },
+      headers: { cookie: alice.cookie },
+    });
+    await auth.api.cancelPendingUpdate({
+      body: { subscriptionId: "sub_1" },
+      headers: { cookie: alice.cookie },
+    });
+    const invoices = await auth.api.fetchInvoices({
+      query: { subscriptionId: "sub_1" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(invoices.items.map((invoice: any) => invoice.id)).toEqual([
+      "inv_alice",
+    ]);
   });
 });
