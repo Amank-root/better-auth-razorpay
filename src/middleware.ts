@@ -183,6 +183,17 @@ export async function getAllowedCustomerIds(
   );
 }
 
+export async function getAllowedCustomerIdsUnion(
+  ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+): Promise<Set<string>> {
+  const [userIds, organizationIds] = await Promise.all([
+    getAllowedCustomerIds(ctx, options, "user"),
+    getAllowedCustomerIds(ctx, options, "organization"),
+  ]);
+  return new Set([...userIds, ...organizationIds]);
+}
+
 /**
  * Fetch a Razorpay entity and verify that it belongs to one of the caller's
  * customers. Invoices and payments carry the owning customer ID, so this works
@@ -197,9 +208,12 @@ export async function assertCustomerOwnedEntity<
   resourceId: string,
   fetchResource: (resourceId: string) => Promise<T>,
   notFoundCode: string,
-  customerType: CustomerType = "user",
+  customerType: CustomerType | "any" = "any",
 ): Promise<T> {
-  const customerIds = await getAllowedCustomerIds(ctx, options, customerType);
+  const customerIds =
+    customerType === "any"
+      ? await getAllowedCustomerIdsUnion(ctx, options)
+      : await getAllowedCustomerIds(ctx, options, customerType);
 
   let resource: T;
   try {
@@ -229,18 +243,40 @@ export function assertInvoiceAccess(
   );
 }
 
-export function assertPaymentAccess(
+export async function assertPaymentAccess(
   ctx: GenericEndpointContext,
   paymentId: string,
   options: RazorpayOptions,
 ): Promise<any> {
-  return assertCustomerOwnedEntity(
-    ctx,
-    options,
-    paymentId,
-    (id) => (options.razorpayClient!.payments as any).fetch(id),
-    RAZORPAY_ERROR_CODES.PAYMENT_NOT_FOUND,
-  );
+  const customerIds = await getAllowedCustomerIdsUnion(ctx, options);
+
+  let payment: any;
+  try {
+    payment = await (options.razorpayClient!.payments as any).fetch(paymentId);
+  } catch {
+    throw createAPIError(
+      "NOT_FOUND",
+      RAZORPAY_ERROR_CODES.PAYMENT_NOT_FOUND,
+    );
+  }
+
+  let customerId = payment?.customer_id;
+  if (!customerId && payment?.order_id) {
+    try {
+      const order = await (options.razorpayClient!.orders as any).fetch(
+        payment.order_id,
+      );
+      customerId = order?.customer_id;
+    } catch {
+      // Missing/failed order lookup means the payment is not owned.
+    }
+  }
+
+  if (!customerId || !customerIds.has(customerId)) {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.PAYMENT_NOT_FOUND);
+  }
+
+  return payment;
 }
 
 export function assertOrderAccess(

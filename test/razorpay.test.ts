@@ -65,6 +65,7 @@ describe("Razorpay serializers", () => {
     ).toEqual({
       id: "order_123",
       entity: "order",
+      customer_id: null,
       amount: 50000,
       amountPaid: 0,
       amountDue: 50000,

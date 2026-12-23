@@ -223,6 +223,7 @@ export const serializeRazorpayOrder = (
   attempts: order.attempts,
   notes: order.notes ?? {},
   createdAt: order.created_at,
+  customer_id: (order as any).customer_id ?? null,
 });
 
 export const serializeRazorpayPayment = (

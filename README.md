@@ -285,11 +285,15 @@ const order = await auth.api.razorpayCreateOrder({
 });
 ```
 
+Orders are linked to the caller's Razorpay customer automatically. If the user has no customer yet, the plugin creates one from the user's name/email; if they already have one, that customer is used. You can pass `customerType` (user or organization) or an allowed `customerId` to choose among existing customers. This is what makes the created order (and its payments) available to the owner for fetch, verify, capture, and refund.
+
 **Create-order body parameters**
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `amount` | `number` | *(required)* | Order amount in currency subunits (e.g. paise). |
+| `customerType` | user or organization | user | Customer scope when no `customerId` is supplied. |
+| `customerId` | `string` | first allowed customer | Existing Razorpay customer to link (must belong to the caller). |
 | `currency` | `string` | `"INR"` | 3-character ISO currency code. |
 | `receipt` | `string` | — | Alphanumeric receipt ID (max 40 chars). |
 | `notes` | `record` | — | Up to 15 key-value pairs (max 256 chars each). |

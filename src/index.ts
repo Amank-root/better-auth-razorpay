@@ -86,7 +86,14 @@ import type {
     WithRazorpayCustomerId,
 } from "./types";
 import { createAPIError, getPlans, isActive } from "./utils";
-import { assertOrderAccess, assertPaymentAccess, assertTransferAccess, isOwnedReference } from "./middleware";
+import {
+    assertOrderAccess,
+    assertPaymentAccess,
+    assertTransferAccess,
+    getAllowedCustomerIds,
+    isOwnedReference,
+    linkActorCustomer,
+} from "./middleware";
 import { PACKAGE_VERSION } from "./version";
 
 export { RAZORPAY_ERROR_CODES } from "./error-codes";
@@ -186,6 +193,8 @@ const createOrderBodySchema = z.object({
   partialPayment: z.boolean().optional(),
   firstPaymentMinAmount: z.number().int().positive().optional(),
   paymentCapture: z.boolean().optional(),
+  customerType: z.enum(["user", "organization"]).optional(),
+  customerId: z.string().min(1).optional(),
 }).superRefine((body, ctx) => {
   const currency = body.currency ?? "INR";
 
@@ -373,9 +382,58 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
           ...ctx.body,
           notes: sanitizeRazorpayNotes(ctx.body.notes),
         } satisfies CreateRazorpayOrderInput;
-        const order = await client.orders.create(
-          toRazorpayOrderInput(body, defaultCurrency),
+        const customerType =
+          ctx.body.customerType === "organization" ? "organization" : "user";
+        const allowedCustomers = await getAllowedCustomerIds(
+          ctx,
+          resolvedOptions,
+          customerType,
         );
+        let customerId = ctx.body.customerId;
+        if (customerId && !allowedCustomers.has(customerId)) {
+          throw createAPIError(
+            "NOT_FOUND",
+            RAZORPAY_ERROR_CODES.CUSTOMER_NOT_FOUND,
+          );
+        }
+        if (!customerId) {
+          if (allowedCustomers.size > 0) {
+            customerId = [...allowedCustomers][0];
+          } else if (customerType === "organization") {
+            throw createAPIError(
+              "NOT_FOUND",
+              RAZORPAY_ERROR_CODES.CUSTOMER_NOT_FOUND,
+            );
+          } else {
+            const user = ctx.context.session?.user as any;
+            if (!user?.id) {
+              throw createAPIError(
+                "NOT_FOUND",
+                RAZORPAY_ERROR_CODES.CUSTOMER_NOT_FOUND,
+              );
+            }
+            const customer = await (options.razorpayClient!.customers as any)
+              .create({
+                name: user.name,
+                email: user.email,
+                contact:
+                  typeof user.phone === "string" || typeof user.phone === "number"
+                    ? user.phone
+                    : undefined,
+                notes: { source: "razorpay-plugin", userId: user.id },
+              });
+            await linkActorCustomer(ctx, customer.id, {
+              customerType: "user",
+              organizationEnabled: !!options.organization?.enabled,
+              subscriptionEnabled: !!options.subscription?.enabled,
+            });
+            customerId = customer.id;
+          }
+        }
+        const order = await client.orders.create({
+          ...toRazorpayOrderInput(body, defaultCurrency),
+          customer_id: customerId,
+        });
 
         return ctx.json(serializeRazorpayOrder(order as never));
       },
@@ -427,6 +485,17 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
             message: "Razorpay keySecret is required to verify payment signatures.",
           });
         }
+
+        await assertOrderAccess(
+          ctx,
+          ctx.body.razorpayOrderId,
+          resolvedOptions,
+        );
+        await assertPaymentAccess(
+          ctx,
+          ctx.body.razorpayPaymentId,
+          resolvedOptions,
+        );
 
         const valid = verifyRazorpayPaymentSignature(
           ctx.body.razorpayOrderId,
