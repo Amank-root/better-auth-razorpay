@@ -24,7 +24,13 @@ import {
   onInvoiceExpired,
 } from "./hooks";
 import { subscriptionNotes } from "./metadata";
-import { razorpaySessionMiddleware, referenceMiddleware } from "./middleware";
+import {
+  assertCustomerAccess,
+  getActorCustomerIds,
+  linkActorCustomer,
+  razorpaySessionMiddleware,
+  referenceMiddleware,
+} from "./middleware";
 import { verifyRazorpayWebhookSignature } from "./signature";
 import {
   createAPIError,
@@ -228,7 +234,10 @@ const deleteOfferBodySchema = z.object({
   offerId: z.string(),
 });
 
+const customerTypeSchema = z.enum(["user", "organization"]).optional();
+
 const createCustomerBodySchema = z.object({
+  customerType: customerTypeSchema,
   name: z.string().optional(),
   email: z.string().optional(),
   contact: z.string().optional(),
@@ -239,6 +248,7 @@ const createCustomerBodySchema = z.object({
 
 const editCustomerBodySchema = z.object({
   customerId: z.string(),
+  customerType: customerTypeSchema,
   name: z.string().optional(),
   email: z.string().optional(),
   contact: z.string().optional(),
@@ -248,6 +258,7 @@ const editCustomerBodySchema = z.object({
 
 const fetchCustomerQuerySchema = z.object({
   customerId: z.string(),
+  customerType: customerTypeSchema,
 });
 
 // ─── Refund Schemas ───────────────────────────────────────────────────
@@ -403,6 +414,7 @@ const editPaymentBodySchema = z.object({
 
 const addBankAccountBodySchema = z.object({
   customerId: z.string().min(1),
+  customerType: customerTypeSchema,
   ifsc_code: z.string().min(1),
   account_number: z.string().min(1),
   beneficiary_name: z.string().optional(),
@@ -410,6 +422,7 @@ const addBankAccountBodySchema = z.object({
 
 const deleteBankAccountQuerySchema = z.object({
   customerId: z.string().min(1),
+  customerType: customerTypeSchema,
   bankAccountId: z.string().min(1),
 });
 
@@ -417,15 +430,18 @@ const deleteBankAccountQuerySchema = z.object({
 
 const fetchTokensQuerySchema = z.object({
   customerId: z.string().min(1),
+  customerType: customerTypeSchema,
 });
 
 const fetchTokenQuerySchema = z.object({
   customerId: z.string().min(1),
+  customerType: customerTypeSchema,
   tokenId: z.string().min(1),
 });
 
 const deleteTokenQuerySchema = z.object({
   customerId: z.string().min(1),
+  customerType: customerTypeSchema,
   tokenId: z.string().min(1),
 });
 
@@ -1844,8 +1860,36 @@ export const createCustomer = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      const customerType = ctx.body.customerType ?? "user";
+      const accessOptions = {
+        customerType,
+        organizationEnabled: !!options.organization?.enabled,
+        subscriptionEnabled: !!options.subscription?.enabled,
+      };
+
+      if (
+        customerType === "organization" &&
+        !accessOptions.organizationEnabled
+      ) {
+        throw createAPIError(
+          "BAD_REQUEST",
+          RAZORPAY_ERROR_CODES.INVALID_CUSTOMER_SCOPE,
+        );
+      }
+
       try {
         const client = options.razorpayClient!;
+
+        // One customer per principal: return the existing one instead of
+        // creating an orphan that the ownership checks would never expose.
+        const existingCustomerIds = await getActorCustomerIds(ctx, accessOptions);
+        if (existingCustomerIds.length > 0) {
+          const existing = await (client.customers as any).fetch(
+            existingCustomerIds[0],
+          );
+          return ctx.json(existing);
+        }
+
         const customer = await (client.customers as any).create({
           name: ctx.body.name,
           email: ctx.body.email,
@@ -1854,6 +1898,8 @@ export const createCustomer = (options: RazorpayOptions) => {
           gstin: ctx.body.gstin,
           notes: ctx.body.notes || {},
         });
+
+        await linkActorCustomer(ctx, customer.id, accessOptions);
         return ctx.json(customer);
       } catch (error: any) {
         ctx.context.logger.error(`Failed to create customer: ${error.message}`);
@@ -1887,6 +1933,12 @@ export const editCustomer = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertCustomerAccess(ctx, ctx.body.customerId, {
+        customerType: ctx.body.customerType,
+        organizationEnabled: !!options.organization?.enabled,
+        subscriptionEnabled: !!options.subscription?.enabled,
+      });
+
       try {
         const client = options.razorpayClient!;
         const updateParams: Record<string, unknown> = {};
@@ -1934,8 +1986,26 @@ export const listCustomers = (options: RazorpayOptions) => {
     async (ctx) => {
       try {
         const client = options.razorpayClient!;
-        const customers = await (client.customers as any).all();
-        return ctx.json(customers);
+        const customerIds = await getActorCustomerIds(ctx, {
+          customerType: ctx.query?.customerType,
+          organizationEnabled: !!options.organization?.enabled,
+          subscriptionEnabled: !!options.subscription?.enabled,
+        });
+
+        if (customerIds.length === 0) {
+          return ctx.json({ entity: "collection", count: 0, items: [] });
+        }
+
+        const customers = await Promise.all(
+          customerIds.map((customerId) =>
+            (client.customers as any).fetch(customerId),
+          ),
+        );
+        return ctx.json({
+          entity: "collection",
+          count: customers.length,
+          items: customers,
+        });
       } catch (error: any) {
         ctx.context.logger.error(`Failed to list customers: ${error.message}`);
         throw createAPIError(
@@ -1968,6 +2038,12 @@ export const fetchCustomer = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertCustomerAccess(ctx, ctx.query.customerId, {
+        customerType: ctx.query.customerType,
+        organizationEnabled: !!options.organization?.enabled,
+        subscriptionEnabled: !!options.subscription?.enabled,
+      });
+
       try {
         const client = options.razorpayClient!;
         const customer = await (client.customers as any).fetch(
@@ -2713,6 +2789,12 @@ export const addBankAccount = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertCustomerAccess(ctx, ctx.body.customerId, {
+        customerType: ctx.body.customerType,
+        organizationEnabled: !!options.organization?.enabled,
+        subscriptionEnabled: !!options.subscription?.enabled,
+      });
+
       try {
         const client = options.razorpayClient!;
         const result = await (client.customers as any).addBankAccount(
@@ -2759,6 +2841,12 @@ export const deleteBankAccount = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertCustomerAccess(ctx, ctx.body.customerId, {
+        customerType: ctx.body.customerType,
+        organizationEnabled: !!options.organization?.enabled,
+        subscriptionEnabled: !!options.subscription?.enabled,
+      });
+
       try {
         const client = options.razorpayClient!;
         const result = await (client.customers as any).deleteBankAccount(
@@ -2801,6 +2889,12 @@ export const fetchTokens = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertCustomerAccess(ctx, ctx.query.customerId, {
+        customerType: ctx.query.customerType,
+        organizationEnabled: !!options.organization?.enabled,
+        subscriptionEnabled: !!options.subscription?.enabled,
+      });
+
       try {
         const client = options.razorpayClient!;
         const tokens = await (client.customers as any).fetchTokens(
@@ -2840,6 +2934,12 @@ export const fetchToken = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertCustomerAccess(ctx, ctx.query.customerId, {
+        customerType: ctx.query.customerType,
+        organizationEnabled: !!options.organization?.enabled,
+        subscriptionEnabled: !!options.subscription?.enabled,
+      });
+
       try {
         const client = options.razorpayClient!;
         const token = await (client.customers as any).fetchToken(
@@ -2880,6 +2980,12 @@ export const deleteToken = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertCustomerAccess(ctx, ctx.body.customerId, {
+        customerType: ctx.body.customerType,
+        organizationEnabled: !!options.organization?.enabled,
+        subscriptionEnabled: !!options.subscription?.enabled,
+      });
+
       try {
         const client = options.razorpayClient!;
         const result = await (client.customers as any).deleteToken(
