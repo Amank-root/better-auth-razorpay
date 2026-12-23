@@ -243,7 +243,24 @@ razorpayPlugin({
 
 ## Server-Side API
 
-All endpoints are available under the Better Auth route handler (`/api/auth/*`).
+Most endpoints are available under the Better Auth route handler (`/api/auth/*`). High-risk merchant writes are `SERVER_ONLY`: callable via `auth.api.*` from trusted server code, but not registered on the HTTP router. See [Exposure defaults](#exposure-defaults).
+
+### Exposure defaults
+
+By default, these endpoints are `SERVER_ONLY` (no HTTP route; `auth.api.*` from your server still works):
+
+- Payments: capture, refund
+- Transfers: create, edit, reverse (get/list remain HTTP)
+- Refunds: edit notes (get/list remain HTTP)
+- Invoices: create, edit, issue, delete, cancel, notify (get/list remain HTTP)
+- Orders: edit (list/payments remain HTTP)
+- Payments: edit (list remains HTTP)
+- Customers: create/edit, bank-account add/delete, token list/get/delete (customer get/list remain HTTP)
+- Subscription add-ons: create, link/unlink offer, delete add-on (add-on get/list remain HTTP)
+- Items: create/edit/delete (item get/list remain HTTP)
+- Plans: create (plan list/get remain HTTP)
+
+Reads of the caller's own data remain HTTP/session-accessible and ownership-checked. If browser code currently calls a write endpoint directly, move that call to your server; the webhook endpoint remains HTTP for Razorpay.
 
 ### One-Time Payments
 

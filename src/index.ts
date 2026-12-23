@@ -469,6 +469,7 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
       {
         method: "POST",
         body: capturePaymentBodySchema,
+        metadata: { SERVER_ONLY: true },
         use: useSession,
       },
       async (ctx) => {
@@ -488,6 +489,7 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
       {
         method: "POST",
         body: refundPaymentBodySchema,
+        metadata: { SERVER_ONLY: true },
         use: useSession,
       },
       async (ctx) => {
@@ -514,6 +516,7 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
       {
         method: "POST",
         body: createTransferBodySchema,
+        metadata: { SERVER_ONLY: true },
         use: useSession,
       },
       async (ctx) => {
@@ -612,6 +615,7 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
       {
         method: "POST",
         body: editTransferBodySchema,
+        metadata: { SERVER_ONLY: true },
         use: useSession,
       },
       async (ctx) => {
@@ -648,6 +652,7 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
       {
         method: "POST",
         body: reverseTransferBodySchema,
+        metadata: { SERVER_ONLY: true },
         use: useSession,
       },
       async (ctx) => {

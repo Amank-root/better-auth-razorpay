@@ -1201,3 +1201,132 @@ describe("order, refund, and transfer endpoints enforce caller ownership", () =>
     ]);
   });
 });
+
+describe("merchant writes are server-only", () => {
+  let fake: FakeRazorpayClient;
+  let auth: any;
+
+  beforeEach(() => {
+    fake = createFakeRazorpayClient();
+    auth = createTestAuth(fake);
+  });
+
+  async function setupUsers() {
+    const alice = await signUpAndGetSession(auth, "alice@example.com");
+    expect(alice.customerId).toBeTruthy();
+    return { alice };
+  }
+
+  it("does not expose refund edits over HTTP but keeps refund reads", async () => {
+    const { alice } = await setupUsers();
+
+    const writeRes = await auth.handler(
+      new Request("http://localhost/api/auth/razorpay/refund/edit", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: alice.cookie },
+        body: JSON.stringify({
+          refundId: "refund_alice",
+          notes: { note: "nope" },
+        }),
+      }),
+    );
+    expect(writeRes.status).toBe(404);
+
+    const readRes = await auth.handler(
+      new Request("http://localhost/api/auth/razorpay/refund/list", {
+        method: "GET",
+        headers: { cookie: alice.cookie },
+      }),
+    );
+    expect(readRes.status).toBe(200);
+    const body = await readRes.json();
+    expect(body.items.map((refund: any) => refund.id)).toEqual([
+      "refund_alice",
+    ]);
+  });
+
+  it("does not expose payment capture/transfer writes over HTTP but keeps reads", async () => {
+    const { alice } = await setupUsers();
+
+    for (const path of [
+      "/api/auth/razorpay/payment/capture",
+      "/api/auth/razorpay/transfer/create",
+    ]) {
+      const body = path.endsWith("capture")
+        ? { paymentId: "pay_alice", amount: 1000, currency: "INR" }
+        : {
+            paymentId: "pay_alice",
+            transfers: [{ account: "acc_1", amount: 100, currency: "INR" }],
+          };
+
+      const res = await auth.handler(
+        new Request(`http://localhost${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: alice.cookie },
+          body: JSON.stringify(body),
+        }),
+      );
+      expect(res.status).toBe(404);
+    }
+
+    const transferList = await auth.handler(
+      new Request("http://localhost/api/auth/razorpay/transfer/list", {
+        method: "GET",
+        headers: { cookie: alice.cookie },
+      }),
+    );
+    expect(transferList.status).toBe(200);
+    const body = await transferList.json();
+    expect(body.transfers.map((transfer: any) => transfer.id)).toEqual([
+      "tr_alice",
+    ]);
+  });
+
+  it("marks high-risk merchant writes server-only while keeping reads open", async () => {
+    const { alice } = await setupUsers();
+
+    const writes = [
+      "/api/auth/razorpay/invoice/create",
+      "/api/auth/razorpay/invoice/issue",
+      "/api/auth/razorpay/invoice/delete",
+      "/api/auth/razorpay/order/edit",
+      "/api/auth/razorpay/payment/edit",
+      "/api/auth/razorpay/customer/create",
+      "/api/auth/razorpay/customer/edit",
+      "/api/auth/razorpay/customer/bank-account",
+      "/api/auth/razorpay/customer/token/delete",
+      "/api/auth/razorpay/item/create",
+      "/api/auth/razorpay/item/edit",
+      "/api/auth/razorpay/item/delete",
+      "/api/auth/razorpay/addon/delete",
+    ];
+
+    for (const path of writes) {
+      const res = await auth.handler(
+        new Request(`http://localhost${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: alice.cookie },
+          body: JSON.stringify({}),
+        }),
+      );
+      expect(res.status, path).toBe(404);
+    }
+
+    const reads = [
+      "/api/auth/razorpay/invoice/list",
+      "/api/auth/razorpay/order/list",
+      "/api/auth/razorpay/payment/list",
+      "/api/auth/razorpay/customer/list",
+    ];
+
+    for (const path of reads) {
+      const res = await auth.handler(
+        new Request(`http://localhost${path}`, {
+          method: "GET",
+          headers: { cookie: alice.cookie },
+        }),
+      );
+      expect(res.status, path).toBe(200);
+    }
+  });
+});
