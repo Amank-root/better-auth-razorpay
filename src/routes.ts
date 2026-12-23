@@ -26,7 +26,13 @@ import {
 import { subscriptionNotes } from "./metadata";
 import {
   assertCustomerAccess,
+  assertInvoiceAccess,
+  assertOrderAccess,
+  assertPaymentAccess,
+  filterOwnedCustomerRecords,
   getActorCustomerIds,
+  getCustomerAccessOptions,
+  getAllowedCustomerIds,
   linkActorCustomer,
   razorpaySessionMiddleware,
   referenceMiddleware,
@@ -296,7 +302,7 @@ const fetchAllInvoicesQuerySchema = z.object({
   receipt: z.string().optional(),
   customer_id: z.string().optional(),
   subscription_id: z.string().optional(),
-});
+}).default({});
 
 const issueInvoiceQuerySchema = z.object({
   invoiceId: z.string().min(1),
@@ -403,7 +409,7 @@ const fetchAllPaymentsQuerySchema = z.object({
   expand: z.string().optional(),
   reference_id: z.string().optional(),
   transfer: z.boolean().optional(),
-});
+}).default({});
 
 const editPaymentBodySchema = z.object({
   paymentId: z.string().min(1),
@@ -1628,10 +1634,15 @@ export const fetchInvoices = (options: RazorpayOptions) => {
     async (ctx) => {
       try {
         const client = options.razorpayClient!;
+        const customerIds = await getAllowedCustomerIds(ctx, options);
         const invoices = await (client.invoices as any).all({
           subscription_id: ctx.query.subscriptionId,
         });
-        return ctx.json(invoices);
+        const items = filterOwnedCustomerRecords(
+          invoices.items ?? [],
+          customerIds,
+        );
+        return ctx.json({ ...invoices, items, count: items.length });
       } catch (error: any) {
         ctx.context.logger.error(`Failed to fetch invoices: ${error.message}`);
         throw createAPIError(
@@ -2209,6 +2220,20 @@ export const createInvoice = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      const accessOptions = getCustomerAccessOptions(options);
+
+      if (ctx.body.customer_id) {
+        await assertCustomerAccess(ctx, ctx.body.customer_id, accessOptions);
+      } else if (ctx.body.customer !== undefined) {
+        // Without a customer_id the plugin cannot verify that the supplied
+        // customer details belong to the caller, so refuse rather than risk
+        // attaching the invoice to someone else's customer.
+        throw createAPIError(
+          "BAD_REQUEST",
+          RAZORPAY_ERROR_CODES.INVALID_CUSTOMER_SCOPE,
+        );
+      }
+
       try {
         const client = options.razorpayClient!;
         const params: Record<string, unknown> = {
@@ -2271,21 +2296,12 @@ export const fetchInvoice = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
-      try {
-        const client = options.razorpayClient!;
-        const invoice = await (client.invoices as any).fetch(
-          ctx.query.invoiceId,
-        );
-        return ctx.json(invoice);
-      } catch (error: any) {
-        ctx.context.logger.error(
-          `Failed to fetch invoice: ${error.message}`,
-        );
-        throw createAPIError(
-          "NOT_FOUND",
-          RAZORPAY_ERROR_CODES.INVOICE_NOT_FOUND,
-        );
-      }
+      const invoice = await assertInvoiceAccess(
+        ctx,
+        ctx.query.invoiceId,
+        options,
+      );
+      return ctx.json(invoice);
     },
   );
 };
@@ -2327,6 +2343,8 @@ export const editInvoice = (options: RazorpayOptions) => {
       if (ctx.body.receipt !== undefined)
         params.receipt = ctx.body.receipt;
 
+      await assertInvoiceAccess(ctx, ctx.body.invoiceId, options);
+
       try {
         const client = options.razorpayClient!;
         const invoice = await (client.invoices as any).edit(
@@ -2367,6 +2385,15 @@ export const fetchAllInvoices = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      const customerIds = await getAllowedCustomerIds(ctx, options);
+
+      if (ctx.query.customer_id && !customerIds.has(ctx.query.customer_id)) {
+        throw createAPIError(
+          "NOT_FOUND",
+          RAZORPAY_ERROR_CODES.INVOICE_NOT_FOUND,
+        );
+      }
+
       try {
         const client = options.razorpayClient!;
         const params: Record<string, unknown> = {};
@@ -2381,7 +2408,11 @@ export const fetchAllInvoices = (options: RazorpayOptions) => {
         if (ctx.query.subscription_id)
           params.subscription_id = ctx.query.subscription_id;
         const invoices = await (client.invoices as any).all(params);
-        return ctx.json(invoices);
+        const items = filterOwnedCustomerRecords(
+          invoices.items ?? [],
+          customerIds,
+        );
+        return ctx.json({ ...invoices, items, count: items.length });
       } catch (error: any) {
         ctx.context.logger.error(
           `Failed to list invoices: ${error.message}`,
@@ -2415,6 +2446,8 @@ export const issueInvoice = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertInvoiceAccess(ctx, ctx.body.invoiceId, options);
+
       try {
         const client = options.razorpayClient!;
         const invoice = await (client.invoices as any).issue(
@@ -2454,6 +2487,8 @@ export const deleteInvoice = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertInvoiceAccess(ctx, ctx.body.invoiceId, options);
+
       try {
         const client = options.razorpayClient!;
         await (client.invoices as any).delete(ctx.body.invoiceId);
@@ -2491,6 +2526,8 @@ export const cancelInvoice = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertInvoiceAccess(ctx, ctx.body.invoiceId, options);
+
       try {
         const client = options.razorpayClient!;
         const invoice = await (client.invoices as any).cancel(
@@ -2530,6 +2567,8 @@ export const notifyByInvoice = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertInvoiceAccess(ctx, ctx.body.invoiceId, options);
+
       try {
         const client = options.razorpayClient!;
         const result = await (client.invoices as any).notifyBy(
@@ -2611,13 +2650,24 @@ export const fetchPaymentsForOrder = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertOrderAccess(ctx, ctx.query.orderId, options);
+
       try {
         const client = options.razorpayClient!;
+        const customerIds = await getAllowedCustomerIds(ctx, options);
         const payments = await (client.orders as any).fetchPayments(
           ctx.query.orderId,
         );
+        const items = filterOwnedCustomerRecords(
+          payments.items ?? [],
+          customerIds,
+        );
         return ctx.json(
-          serializeRazorpayPaymentListForOrder(payments as never),
+          serializeRazorpayPaymentListForOrder({
+            ...payments,
+            items,
+            count: items.length,
+          } as never),
         );
       } catch (error: any) {
         ctx.context.logger.error(
@@ -2700,6 +2750,8 @@ export const fetchAllPayments = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      const customerIds = await getAllowedCustomerIds(ctx, options);
+
       try {
         const client = options.razorpayClient!;
         const params: Record<string, unknown> = {};
@@ -2713,7 +2765,17 @@ export const fetchAllPayments = (options: RazorpayOptions) => {
         if (ctx.query.transfer !== undefined)
           params.transfer = ctx.query.transfer;
         const payments = await (client.payments as any).all(params);
-        return ctx.json(serializeRazorpayPaymentList(payments as never));
+        const items = filterOwnedCustomerRecords(
+          payments.items ?? [],
+          customerIds,
+        );
+        return ctx.json(
+          serializeRazorpayPaymentList({
+            ...payments,
+            items,
+            count: items.length,
+          } as never),
+        );
       } catch (error: any) {
         ctx.context.logger.error(
           `Failed to list payments: ${error.message}`,
@@ -2747,6 +2809,8 @@ export const editPayment = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertPaymentAccess(ctx, ctx.body.paymentId, options);
+
       try {
         const client = options.razorpayClient!;
         const payment = await (client.payments as any).edit(

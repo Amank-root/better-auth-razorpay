@@ -39,6 +39,8 @@ export const RAZORPAY_ERROR_CODES = {
   OFFER_DELETE_FAILED: "Failed to delete offer from subscription",
   CUSTOMER_EDIT_FAILED: "Failed to edit customer details",
   INVALID_CUSTOMER_SCOPE: "Invalid customer scope",
+  PAYMENT_NOT_FOUND: "Payment not found",
+  ORDER_NOT_FOUND: "Order not found",
   PENDING_UPDATE_NOT_FOUND: "No pending update found for subscription",
   PENDING_UPDATE_CANCEL_FAILED: "Failed to cancel pending update",
   SUBSCRIPTION_RESTORE_FAILED: "Failed to restore subscription",

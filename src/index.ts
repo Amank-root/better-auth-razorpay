@@ -86,6 +86,7 @@ import type {
     WithRazorpayCustomerId,
 } from "./types";
 import { createAPIError, getPlans, isActive } from "./utils";
+import { assertPaymentAccess } from "./middleware";
 import { PACKAGE_VERSION } from "./version";
 
 export { RAZORPAY_ERROR_CODES } from "./error-codes";
@@ -400,7 +401,11 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
-        const payment = await client.payments.fetch(ctx.query.id);
+        const payment = await assertPaymentAccess(
+          ctx,
+          ctx.query.id,
+          resolvedOptions,
+        );
 
         return ctx.json(serializeRazorpayPayment(payment as never));
       },
@@ -463,6 +468,8 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
+        await assertPaymentAccess(ctx, ctx.body.paymentId, resolvedOptions);
+
         const payment = await client.payments.capture(
           ctx.body.paymentId,
           ctx.body.amount,
@@ -480,6 +487,8 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
+        await assertPaymentAccess(ctx, ctx.body.paymentId, resolvedOptions);
+
         const refundInput = {
           ...(ctx.body.amount !== undefined ? { amount: ctx.body.amount } : {}),
           ...(ctx.body.speed !== undefined ? { speed: ctx.body.speed } : {}),

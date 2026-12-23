@@ -14,11 +14,52 @@ type Call = [string, string, unknown];
 type FakeRazorpayClient = {
   calls: Call[];
   customers: Map<string, any>;
+  invoices: Map<string, any>;
+  payments: Map<string, any>;
+  orders: Map<string, any>;
   api: any;
 };
 
 function createFakeRazorpayClient(): FakeRazorpayClient {
   const customers = new Map<string, any>();
+  const invoices = new Map<string, any>([
+    [
+      "inv_alice",
+      {
+        id: "inv_alice",
+        entity: "invoice",
+        customer_id: "cust_1",
+        subscription_id: "sub_1",
+        amount: 1000,
+        status: "draft",
+      },
+    ],
+    [
+      "inv_bob",
+      {
+        id: "inv_bob",
+        entity: "invoice",
+        customer_id: "cust_2",
+        subscription_id: "sub_2",
+        amount: 2000,
+        status: "draft",
+      },
+    ],
+  ]);
+  const payments = new Map<string, any>([
+    [
+      "pay_alice",
+      { id: "pay_alice", entity: "payment", customer_id: "cust_1", amount: 1000, status: "authorized" },
+    ],
+    [
+      "pay_bob",
+      { id: "pay_bob", entity: "payment", customer_id: "cust_2", amount: 2000, status: "authorized" },
+    ],
+  ]);
+  const orders = new Map<string, any>([
+    ["ord_alice", { id: "ord_alice", entity: "order", customer_id: "cust_1", amount: 1000 }],
+    ["ord_bob", { id: "ord_bob", entity: "order", customer_id: "cust_2", amount: 2000 }],
+  ]);
   const calls: Call[] = [];
   let sequence = 0;
 
@@ -72,9 +113,126 @@ function createFakeRazorpayClient(): FakeRazorpayClient {
         return { deleted: true };
       },
     },
+    invoices: {
+      fetch: async (id: string) => {
+        calls.push(["invoiceFetch", id, null]);
+        const invoice = invoices.get(id);
+        if (!invoice) throw new Error(`Invoice ${id} not found`);
+        return invoice;
+      },
+      create: async (params: any) => {
+        const id = `inv_new_${++sequence}`;
+        const invoice = { id, entity: "invoice", ...params };
+        invoices.set(id, invoice);
+        calls.push(["invoiceCreate", id, params]);
+        return invoice;
+      },
+      edit: async (id: string, params: any) => {
+        calls.push(["invoiceEdit", id, params]);
+        const invoice = { ...(invoices.get(id) ?? { id }), ...params };
+        invoices.set(id, invoice);
+        return invoice;
+      },
+      all: async (params: any) => {
+        calls.push(["invoiceAll", "", params]);
+        let items = [...invoices.values()];
+        if (params?.subscription_id) {
+          items = items.filter(
+            (invoice) => invoice.subscription_id === params.subscription_id,
+          );
+        }
+        if (params?.customer_id) {
+          items = items.filter(
+            (invoice) => invoice.customer_id === params.customer_id,
+          );
+        }
+        return {
+          entity: "collection",
+          count: items.length,
+          items,
+        };
+      },
+      issue: async (id: string) => {
+        calls.push(["invoiceIssue", id, null]);
+        const invoice = { ...invoices.get(id), status: "issued" };
+        invoices.set(id, invoice);
+        return invoice;
+      },
+      delete: async (id: string) => {
+        calls.push(["invoiceDelete", id, null]);
+        invoices.delete(id);
+        return { id, deleted: true };
+      },
+      cancel: async (id: string) => {
+        calls.push(["invoiceCancel", id, null]);
+        const invoice = { ...invoices.get(id), status: "cancelled" };
+        invoices.set(id, invoice);
+        return invoice;
+      },
+      notifyBy: async (id: string, medium: string) => {
+        calls.push(["invoiceNotify", id, medium]);
+        return { id, notified: true, medium };
+      },
+    },
+    payments: {
+      fetch: async (id: string) => {
+        calls.push(["paymentFetch", id, null]);
+        const payment = payments.get(id);
+        if (!payment) throw new Error(`Payment ${id} not found`);
+        return payment;
+      },
+      edit: async (id: string, params: any) => {
+        calls.push(["paymentEdit", id, params]);
+        const payment = { ...(payments.get(id) ?? { id }), ...params };
+        payments.set(id, payment);
+        return payment;
+      },
+      all: async (params: any) => {
+        calls.push(["paymentAll", "", params]);
+        return {
+          entity: "collection",
+          count: payments.size,
+          items: [...payments.values()],
+        };
+      },
+      capture: async (id: string, amount: number, currency: string) => {
+        calls.push(["paymentCapture", id, { amount, currency }]);
+        const payment = { ...payments.get(id), status: "captured" };
+        payments.set(id, payment);
+        return payment;
+      },
+      refund: async (id: string, params: any) => {
+        calls.push(["paymentRefund", id, params]);
+        const original = payments.get(id);
+        return {
+          id: `refund_${id}`,
+          entity: "refund",
+          payment_id: id,
+          amount: params?.amount ?? original?.amount ?? 0,
+          currency: original?.currency ?? "INR",
+          status: "processed",
+        };
+      },
+    },
+    orders: {
+      fetch: async (id: string) => {
+        calls.push(["orderFetch", id, null]);
+        const order = orders.get(id);
+        if (!order) throw new Error(`Order ${id} not found`);
+        return order;
+      },
+      fetchPayments: async (id: string) => {
+        calls.push(["orderFetchPayments", id, null]);
+        return {
+          entity: "collection",
+          count: payments.size,
+          items: [...payments.values()],
+        };
+      },
+    },
   };
 
-  return { calls, customers, api };
+  return { calls, customers, invoices, payments, orders, api };
 }
 
 function createTestAuth(fake: FakeRazorpayClient, createCustomerOnSignUp = true) {
@@ -401,5 +559,278 @@ describe("getActorCustomerIds", () => {
         organizationEnabled: false,
       }),
     ).rejects.toThrow();
+  });
+});
+
+describe("invoice and payment endpoints enforce caller ownership", () => {
+  let fake: FakeRazorpayClient;
+  let auth: any;
+
+  beforeEach(() => {
+    fake = createFakeRazorpayClient();
+    auth = createTestAuth(fake);
+  });
+
+  async function setupUsers() {
+    const alice = await signUpAndGetSession(auth, "alice@example.com");
+    const bob = await signUpAndGetSession(auth, "bob@example.com");
+    expect(alice.customerId).toBe("cust_1");
+    expect(bob.customerId).toBe("cust_2");
+    return { alice, bob };
+  }
+
+  it("rejects fetching another user's invoice", async () => {
+    const { alice, bob } = await setupUsers();
+
+    await expect(
+      auth.api.fetchInvoice({
+        query: { invoiceId: "inv_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("rejects editing another user's invoice", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.editInvoice({
+        body: { invoiceId: "inv_bob", notes: { note: "hijacked" } },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      fake.calls.some(
+        ([method, id]) => method === "invoiceEdit" && id === "inv_bob",
+      ),
+    ).toBe(false);
+  });
+
+  it("rejects issuing, deleting, cancelling, and notifying another user's invoice", async () => {
+    const { alice } = await setupUsers();
+    fake.calls.length = 0;
+
+    const mutations = [
+      () =>
+        auth.api.issueInvoice({
+          body: { invoiceId: "inv_bob" },
+          headers: { cookie: alice.cookie },
+        }),
+      () =>
+        auth.api.deleteInvoice({
+          body: { invoiceId: "inv_bob" },
+          headers: { cookie: alice.cookie },
+        }),
+      () =>
+        auth.api.cancelInvoice({
+          body: { invoiceId: "inv_bob" },
+          headers: { cookie: alice.cookie },
+        }),
+      () =>
+        auth.api.notifyByInvoice({
+          body: { invoiceId: "inv_bob", medium: "email" },
+          headers: { cookie: alice.cookie },
+        }),
+    ];
+
+    for (const mutate of mutations) {
+      await expect(mutate()).rejects.toThrow();
+    }
+
+    expect(
+      fake.calls.some(
+        ([method, id]) =>
+          ["invoiceIssue", "invoiceDelete", "invoiceCancel", "invoiceNotify"].includes(
+            method,
+          ) && id === "inv_bob",
+      ),
+    ).toBe(false);
+  });
+
+  it("lists only the caller's invoices", async () => {
+    const { alice } = await setupUsers();
+
+    const list = await auth.api.fetchAllInvoices({
+      headers: { cookie: alice.cookie },
+    });
+
+    expect(list.items.map((invoice: any) => invoice.id)).toEqual(["inv_alice"]);
+    expect(list.count).toBe(1);
+  });
+
+  it("rejects listing invoices for another customer", async () => {
+    const { alice, bob } = await setupUsers();
+
+    await expect(
+      auth.api.fetchAllInvoices({
+        query: { customer_id: bob.customerId },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("rejects creating an invoice for another customer", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.createInvoice({
+        body: {
+          customer_id: bob.customerId,
+          line_items: [{ item_id: "item_1" }],
+        },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.createInvoice({
+        body: {
+          customer: { email: "someone-else@example.com" },
+          line_items: [{ item_id: "item_1" }],
+        },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(fake.calls.some(([method]) => method === "invoiceCreate")).toBe(
+      false,
+    );
+  });
+
+  it("allows accessing the caller's own invoice", async () => {
+    const { alice } = await setupUsers();
+
+    const fetched = await auth.api.fetchInvoice({
+      query: { invoiceId: "inv_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(fetched.id).toBe("inv_alice");
+
+    const edited = await auth.api.editInvoice({
+      body: { invoiceId: "inv_alice", notes: { note: "own" } },
+      headers: { cookie: alice.cookie },
+    });
+    expect(edited.notes.note).toBe("own");
+  });
+
+  it("rejects fetching another user's payment", async () => {
+    const { alice, bob } = await setupUsers();
+
+    await expect(
+      auth.api.getRazorpayPayment({
+        query: { id: "pay_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("rejects editing, capturing, and refunding another user's payment", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.editPayment({
+        body: { paymentId: "pay_bob", notes: { note: "hijacked" } },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.captureRazorpayPayment({
+        body: { paymentId: "pay_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.refundRazorpayPayment({
+        body: { paymentId: "pay_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      fake.calls.some(
+        ([method, id]) =>
+          ["paymentEdit", "paymentCapture", "paymentRefund"].includes(method) &&
+          id === "pay_bob",
+      ),
+    ).toBe(false);
+  });
+
+  it("lists only the caller's payments", async () => {
+    const { alice } = await setupUsers();
+
+    const list = await auth.api.fetchAllPayments({
+      headers: { cookie: alice.cookie },
+    });
+
+    expect(list.items.map((payment: any) => payment.id)).toEqual(["pay_alice"]);
+    expect(list.count).toBe(1);
+  });
+
+  it("allows accessing the caller's own payment", async () => {
+    const { alice } = await setupUsers();
+
+    const fetched = await auth.api.getRazorpayPayment({
+      query: { id: "pay_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(fetched.id).toBe("pay_alice");
+
+    const edited = await auth.api.editPayment({
+      body: { paymentId: "pay_alice", notes: { note: "own" } },
+      headers: { cookie: alice.cookie },
+    });
+    expect(edited.notes.note).toBe("own");
+
+    const captured = await auth.api.captureRazorpayPayment({
+      body: { paymentId: "pay_alice", amount: 1000, currency: "INR" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(captured.id).toBe("pay_alice");
+
+    const refunded = await auth.api.refundRazorpayPayment({
+      body: { paymentId: "pay_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(refunded.paymentId).toBe("pay_alice");
+  });
+
+  it("rejects fetching payments for another user's order", async () => {
+    const { alice, bob } = await setupUsers();
+
+    await expect(
+      auth.api.fetchPaymentsForOrder({
+        query: { orderId: "ord_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    const own = await auth.api.fetchPaymentsForOrder({
+      query: { orderId: "ord_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(own.items.map((payment: any) => payment.id)).toEqual(["pay_alice"]);
+  });
+
+  it("filters subscription invoices by the caller's customers", async () => {
+    const { alice } = await setupUsers();
+
+    const foreign = await auth.api.fetchInvoices({
+      query: { subscriptionId: "sub_2" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(foreign.count).toBe(0);
+    expect(foreign.items).toEqual([]);
+
+    const own = await auth.api.fetchInvoices({
+      query: { subscriptionId: "sub_1" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(own.items.map((invoice: any) => invoice.id)).toEqual(["inv_alice"]);
   });
 });
