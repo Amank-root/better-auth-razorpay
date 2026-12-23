@@ -30,6 +30,7 @@ import {
   assertOrderAccess,
   assertPaymentAccess,
   assertRefundAccess,
+  assertSubscriptionAccess,
   filterOwnedCustomerRecords,
   getActorCustomerIds,
   getCustomerAccessOptions,
@@ -1553,6 +1554,8 @@ export const fetchPendingUpdate = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertSubscriptionAccess(ctx, ctx.query.subscriptionId, options);
+
       try {
         const client = options.razorpayClient!;
         const result = await (client.subscriptions as any).pendingUpdate(
@@ -1589,10 +1592,13 @@ export const cancelPendingUpdate = (options: RazorpayOptions) => {
           description: "Cancel a pending subscription update",
           responses: { 200: { description: "Update cancelled" } },
         },
+        SERVER_ONLY: true,
       },
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertSubscriptionAccess(ctx, ctx.body.subscriptionId, options);
+
       try {
         const client = options.razorpayClient!;
         const result = await (
@@ -1633,6 +1639,8 @@ export const fetchInvoices = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertSubscriptionAccess(ctx, ctx.query.subscriptionId, options);
+
       try {
         const client = options.razorpayClient!;
         const customerIds = await getAllowedCustomerIds(ctx, options);
@@ -1677,6 +1685,8 @@ export const linkOffer = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertSubscriptionAccess(ctx, ctx.body.subscriptionId, options);
+
       try {
         const client = options.razorpayClient!;
         const result = await (client.subscriptions as any).update(
@@ -1717,6 +1727,8 @@ export const deleteOffer = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertSubscriptionAccess(ctx, ctx.body.subscriptionId, options);
+
       try {
         const client = options.razorpayClient!;
         const result = await (client.subscriptions as any).deleteOffer(
@@ -3140,6 +3152,8 @@ export const createSubscriptionAddon = (options: RazorpayOptions) => {
       use: [razorpaySessionMiddleware],
     },
     async (ctx) => {
+      await assertSubscriptionAccess(ctx, ctx.body.subscriptionId, options);
+
       try {
         const client = options.razorpayClient!;
         const result = await (client.subscriptions as any).createAddon(

@@ -257,6 +257,38 @@ export function assertOrderAccess(
   );
 }
 
+export async function assertSubscriptionAccess(
+  ctx: GenericEndpointContext,
+  subscriptionId: string,
+  options: RazorpayOptions,
+): Promise<any> {
+  let subscription: any;
+  try {
+    subscription = await (options.razorpayClient!.subscriptions as any).fetch(
+      subscriptionId,
+    );
+  } catch {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.SUBSCRIPTION_NOT_FOUND);
+  }
+
+  const customerId = subscription?.customer_id;
+  if (!customerId) {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.SUBSCRIPTION_NOT_FOUND);
+  }
+
+  const [userIds, organizationIds] = await Promise.all([
+    getActorCustomerIds(ctx, getCustomerAccessOptions(options, "user")),
+    getActorCustomerIds(ctx, getCustomerAccessOptions(options, "organization")),
+  ]);
+  const allowed = new Set([...userIds, ...organizationIds]);
+
+  if (!allowed.has(customerId)) {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.SUBSCRIPTION_NOT_FOUND);
+  }
+
+  return subscription;
+}
+
 export function filterOwnedCustomerRecords<T extends { customer_id?: string | null }>(
   items: T[],
   customerIds: Set<string>,
