@@ -86,7 +86,7 @@ import type {
     WithRazorpayCustomerId,
 } from "./types";
 import { createAPIError, getPlans, isActive } from "./utils";
-import { assertPaymentAccess } from "./middleware";
+import { assertOrderAccess, assertPaymentAccess, assertTransferAccess, isOwnedReference } from "./middleware";
 import { PACKAGE_VERSION } from "./version";
 
 export { RAZORPAY_ERROR_CODES } from "./error-codes";
@@ -255,7 +255,7 @@ const listTransfersQuerySchema = z.object({
   limit: z.number().int().positive().max(100).optional(),
   from: z.number().int().optional(),
   to: z.number().int().optional(),
-});
+}).default({});
 
 const editTransferBodySchema = z.object({
   transferId: z.string().min(1),
@@ -388,7 +388,11 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
-        const order = await client.orders.fetch(ctx.query.id);
+        const order = await assertOrderAccess(
+          ctx,
+          ctx.query.id,
+          resolvedOptions,
+        );
 
         return ctx.json(serializeRazorpayOrder(order as never));
       },
@@ -513,6 +517,8 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
+        await assertPaymentAccess(ctx, ctx.body.paymentId, resolvedOptions);
+
         try {
           const transfers = ctx.body.transfers.map(toRazorpayTransferInput);
           const result = await client.payments.transfer(ctx.body.paymentId, {
@@ -538,15 +544,13 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
-        try {
-          const transfer = await client.transfers.fetch(ctx.query.id);
-          return ctx.json(serializeRazorpayTransfer(transfer as never));
-        } catch {
-          throw createAPIError(
-            "NOT_FOUND",
-            RAZORPAY_ERROR_CODES.TRANSFER_FETCH_FAILED,
-          );
-        }
+        const transfer = await assertTransferAccess(
+          ctx,
+          ctx.query.id,
+          resolvedOptions,
+        );
+
+        return ctx.json(serializeRazorpayTransfer(transfer as never));
       },
     ),
     listRazorpayTransfers: createAuthEndpoint(
@@ -557,6 +561,10 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
+        if (ctx.query.paymentId !== undefined) {
+          await assertPaymentAccess(ctx, ctx.query.paymentId, resolvedOptions);
+        }
+
         try {
           let result;
           if (ctx.query.paymentId !== undefined) {
@@ -572,7 +580,16 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
             if (ctx.query.to !== undefined) {
               params.to = ctx.query.to;
             }
-            result = await client.transfers.all(params);
+            const transfers = await client.transfers.all(params);
+            const items: any[] = [];
+            for (const transfer of transfers.items ?? []) {
+              if (
+                await isOwnedReference(ctx, resolvedOptions, transfer.source)
+              ) {
+                items.push(transfer);
+              }
+            }
+            result = { ...transfers, items, count: items.length };
           }
 
           return ctx.json({
@@ -598,6 +615,12 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
+        await assertTransferAccess(
+          ctx,
+          ctx.body.transferId,
+          resolvedOptions,
+        );
+
         const edits: { on_hold?: boolean | 0 | 1; on_hold_until?: number } = {};
         if (ctx.body.onHold !== undefined) {
           edits.on_hold = ctx.body.onHold;
@@ -628,6 +651,12 @@ export const razorpay = <O extends RazorpayOptions>(options: O) => {
         use: useSession,
       },
       async (ctx) => {
+        await assertTransferAccess(
+          ctx,
+          ctx.body.transferId,
+          resolvedOptions,
+        );
+
         try {
           const reversal =
             ctx.body.amount !== undefined

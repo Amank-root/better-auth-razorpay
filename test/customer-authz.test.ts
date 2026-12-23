@@ -17,6 +17,8 @@ type FakeRazorpayClient = {
   invoices: Map<string, any>;
   payments: Map<string, any>;
   orders: Map<string, any>;
+  refunds: Map<string, any>;
+  transfers: Map<string, any>;
   api: any;
 };
 
@@ -59,6 +61,54 @@ function createFakeRazorpayClient(): FakeRazorpayClient {
   const orders = new Map<string, any>([
     ["ord_alice", { id: "ord_alice", entity: "order", customer_id: "cust_1", amount: 1000 }],
     ["ord_bob", { id: "ord_bob", entity: "order", customer_id: "cust_2", amount: 2000 }],
+  ]);
+  const refunds = new Map<string, any>([
+    [
+      "refund_alice",
+      {
+        id: "refund_alice",
+        entity: "refund",
+        payment_id: "pay_alice",
+        amount: 1000,
+        currency: "INR",
+        status: "processed",
+      },
+    ],
+    [
+      "refund_bob",
+      {
+        id: "refund_bob",
+        entity: "refund",
+        payment_id: "pay_bob",
+        amount: 2000,
+        currency: "INR",
+        status: "processed",
+      },
+    ],
+  ]);
+  const transfers = new Map<string, any>([
+    [
+      "tr_alice",
+      {
+        id: "tr_alice",
+        entity: "transfer",
+        source: "pay_alice",
+        amount: 1000,
+        currency: "INR",
+        status: "processed",
+      },
+    ],
+    [
+      "tr_bob",
+      {
+        id: "tr_bob",
+        entity: "transfer",
+        source: "pay_bob",
+        amount: 2000,
+        currency: "INR",
+        status: "processed",
+      },
+    ],
   ]);
   const calls: Call[] = [];
   let sequence = 0;
@@ -213,6 +263,25 @@ function createFakeRazorpayClient(): FakeRazorpayClient {
           status: "processed",
         };
       },
+      transfer: async (paymentId: string, data: any) => {
+        calls.push(["paymentTransfer", paymentId, data]);
+        const transfer = {
+          id: `tr_new_${paymentId}`,
+          entity: "transfer",
+          source: paymentId,
+          amount: data?.transfers?.[0]?.amount ?? 0,
+          currency: "INR",
+          status: "created",
+        };
+        return { entity: "collection", count: 1, items: [transfer] };
+      },
+      fetchTransfer: async (paymentId: string) => {
+        calls.push(["paymentFetchTransfer", paymentId, null]);
+        const items = [...transfers.values()].filter(
+          (transfer) => transfer.source === paymentId,
+        );
+        return { entity: "collection", count: items.length, items };
+      },
     },
     orders: {
       fetch: async (id: string) => {
@@ -229,10 +298,84 @@ function createFakeRazorpayClient(): FakeRazorpayClient {
           items: [...payments.values()],
         };
       },
+      edit: async (id: string, params: any) => {
+        calls.push(["orderEdit", id, params]);
+        const order = { ...(orders.get(id) ?? { id }), ...params };
+        orders.set(id, order);
+        return order;
+      },
+      all: async (params: any) => {
+        calls.push(["orderAll", "", params]);
+        return {
+          entity: "collection",
+          count: orders.size,
+          items: [...orders.values()],
+        };
+      },
+    },
+    refunds: {
+      fetch: async (id: string) => {
+        calls.push(["refundFetch", id, null]);
+        const refund = refunds.get(id);
+        if (!refund) throw new Error(`Refund ${id} not found`);
+        return refund;
+      },
+      all: async (params: any) => {
+        calls.push(["refundAll", "", params]);
+        return {
+          entity: "collection",
+          count: refunds.size,
+          items: [...refunds.values()],
+        };
+      },
+      edit: async (id: string, params: any) => {
+        calls.push(["refundEdit", id, params]);
+        const refund = { ...(refunds.get(id) ?? { id }), ...params };
+        refunds.set(id, refund);
+        return refund;
+      },
+    },
+    transfers: {
+      fetch: async (id: string) => {
+        calls.push(["transferFetch", id, null]);
+        const transfer = transfers.get(id);
+        if (!transfer) throw new Error(`Transfer ${id} not found`);
+        return transfer;
+      },
+      all: async (params: any) => {
+        calls.push(["transferAll", "", params]);
+        return {
+          entity: "collection",
+          count: transfers.size,
+          items: [...transfers.values()],
+        };
+      },
+      edit: async (id: string, params: any) => {
+        calls.push(["transferEdit", id, params]);
+        const transfer = { ...(transfers.get(id) ?? { id }), ...params };
+        transfers.set(id, transfer);
+        return transfer;
+      },
+      reverse: async (id: string, params: any) => {
+        calls.push(["transferReverse", id, params ?? null]);
+        return {
+          id: `reversal_${id}`,
+          entity: "reversal",
+          transfer_id: id,
+          amount: params?.amount ?? 0,
+          fee: null,
+          tax: null,
+          currency: "INR",
+          notes: {},
+          initiator_id: null,
+          customer_refund_id: null,
+          created_at: 0,
+        };
+      },
     },
   };
 
-  return { calls, customers, invoices, payments, orders, api };
+  return { calls, customers, invoices, payments, orders, refunds, transfers, api };
 }
 
 function createTestAuth(fake: FakeRazorpayClient, createCustomerOnSignUp = true) {
@@ -832,5 +975,229 @@ describe("invoice and payment endpoints enforce caller ownership", () => {
       headers: { cookie: alice.cookie },
     });
     expect(own.items.map((invoice: any) => invoice.id)).toEqual(["inv_alice"]);
+  });
+});
+
+describe("order, refund, and transfer endpoints enforce caller ownership", () => {
+  let fake: FakeRazorpayClient;
+  let auth: any;
+
+  beforeEach(() => {
+    fake = createFakeRazorpayClient();
+    auth = createTestAuth(fake);
+  });
+
+  async function setupUsers() {
+    const alice = await signUpAndGetSession(auth, "alice@example.com");
+    const bob = await signUpAndGetSession(auth, "bob@example.com");
+    expect(alice.customerId).toBe("cust_1");
+    expect(bob.customerId).toBe("cust_2");
+    return { alice, bob };
+  }
+
+  it("rejects fetching another user's order", async () => {
+    const { alice, bob } = await setupUsers();
+
+    await expect(
+      auth.api.getRazorpayOrder({
+        query: { id: "ord_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    const own = await auth.api.getRazorpayOrder({
+      query: { id: "ord_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(own.id).toBe("ord_alice");
+  });
+
+  it("rejects editing another user's order", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.editOrder({
+        body: { orderId: "ord_bob", notes: { note: "hijacked" } },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      fake.calls.some(
+        ([method, id]) => method === "orderEdit" && id === "ord_bob",
+      ),
+    ).toBe(false);
+
+    const edited = await auth.api.editOrder({
+      body: { orderId: "ord_alice", notes: { note: "own" } },
+      headers: { cookie: alice.cookie },
+    });
+    expect(edited.id).toBe("ord_alice");
+  });
+
+  it("lists only the caller's orders", async () => {
+    const { alice } = await setupUsers();
+
+    const list = await auth.api.fetchAllOrders({
+      headers: { cookie: alice.cookie },
+    });
+
+    expect(list.items.map((order: any) => order.id)).toEqual(["ord_alice"]);
+    expect(list.count).toBe(1);
+  });
+
+  it("rejects fetching another user's refund", async () => {
+    const { alice, bob } = await setupUsers();
+
+    await expect(
+      auth.api.fetchRefund({
+        query: { refundId: "refund_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    const own = await auth.api.fetchRefund({
+      query: { refundId: "refund_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(own.id).toBe("refund_alice");
+  });
+
+  it("rejects editing another user's refund", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.editRefund({
+        body: { refundId: "refund_bob", notes: { note: "hijacked" } },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      fake.calls.some(
+        ([method, id]) => method === "refundEdit" && id === "refund_bob",
+      ),
+    ).toBe(false);
+
+    const edited = await auth.api.editRefund({
+      body: { refundId: "refund_alice", notes: { note: "own" } },
+      headers: { cookie: alice.cookie },
+    });
+    expect(edited.id).toBe("refund_alice");
+  });
+
+  it("lists only the caller's refunds", async () => {
+    const { alice } = await setupUsers();
+
+    const list = await auth.api.fetchAllRefunds({
+      headers: { cookie: alice.cookie },
+    });
+
+    expect(list.items.map((refund: any) => refund.id)).toEqual([
+      "refund_alice",
+    ]);
+    expect(list.count).toBe(1);
+  });
+
+  it("rejects creating a transfer from another user's payment", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.createRazorpayTransfer({
+        body: {
+          paymentId: "pay_bob",
+          transfers: [{ account: "acc_1", amount: 100, currency: "INR" }],
+        },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      fake.calls.some(([method]) => method === "paymentTransfer"),
+    ).toBe(false);
+  });
+
+  it("rejects fetching, editing, and reversing another user's transfer", async () => {
+    const { alice, bob } = await setupUsers();
+    fake.calls.length = 0;
+
+    await expect(
+      auth.api.getRazorpayTransfer({
+        query: { id: "tr_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.editRazorpayTransfer({
+        body: { transferId: "tr_bob", onHold: true },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      auth.api.reverseRazorpayTransfer({
+        body: { transferId: "tr_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      fake.calls.some(
+        ([method, id]) =>
+          ["transferEdit", "transferReverse"].includes(method) && id === "tr_bob",
+      ),
+    ).toBe(false);
+  });
+
+  it("allows accessing the caller's own transfer", async () => {
+    const { alice } = await setupUsers();
+
+    const fetched = await auth.api.getRazorpayTransfer({
+      query: { id: "tr_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(fetched.id).toBe("tr_alice");
+
+    const edited = await auth.api.editRazorpayTransfer({
+      body: { transferId: "tr_alice", onHold: true },
+      headers: { cookie: alice.cookie },
+    });
+    expect(edited.id).toBe("tr_alice");
+
+    const reversed = await auth.api.reverseRazorpayTransfer({
+      body: { transferId: "tr_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(reversed.transferId).toBe("tr_alice");
+  });
+
+  it("lists only the caller's transfers", async () => {
+    const { alice, bob } = await setupUsers();
+
+    const all = await auth.api.listRazorpayTransfers({
+      headers: { cookie: alice.cookie },
+    });
+    expect(all.transfers.map((transfer: any) => transfer.id)).toEqual([
+      "tr_alice",
+    ]);
+
+    await expect(
+      auth.api.listRazorpayTransfers({
+        query: { paymentId: "pay_bob" },
+        headers: { cookie: alice.cookie },
+      }),
+    ).rejects.toThrow();
+
+    const own = await auth.api.listRazorpayTransfers({
+      query: { paymentId: "pay_alice" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(own.transfers.map((transfer: any) => transfer.id)).toEqual([
+      "tr_alice",
+    ]);
   });
 });
