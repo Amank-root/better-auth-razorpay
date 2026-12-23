@@ -1,6 +1,6 @@
 {
   "name": "@amank-root/better-auth-razorpay",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "description": "Full Razorpay plugin for Better Auth: subscriptions and one-time orders, customers, plans, webhooks.",
   "author": {
     "name": "Aman Kushwaha",

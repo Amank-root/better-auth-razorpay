@@ -289,6 +289,26 @@ function createFakeRazorpayClient(): FakeRazorpayClient {
       },
     },
     orders: {
+      create: async (params: any) => {
+        calls.push(["orderCreate", "", params]);
+        const id = `ord_new_${orders.size + 1}`;
+        const order = {
+          id,
+          entity: "order",
+          amount: params.amount,
+          amount_paid: 0,
+          amount_due: params.amount,
+          currency: params.currency ?? "INR",
+          receipt: params.receipt ?? null,
+          status: "created",
+          attempts: 0,
+          notes: params.notes ?? {},
+          customer_id: params.customer_id ?? null,
+          created_at: Math.floor(Date.now() / 1000),
+        };
+        orders.set(id, order);
+        return order;
+      },
       fetch: async (id: string) => {
         calls.push(["orderFetch", id, null]);
         const order = orders.get(id);
@@ -1483,5 +1503,109 @@ describe("subscription offer/pending-update ownership", () => {
     expect(invoices.items.map((invoice: any) => invoice.id)).toEqual([
       "inv_alice",
     ]);
+  });
+});
+
+describe("one-time order customer linking", () => {
+  let fake: FakeRazorpayClient;
+  let auth: any;
+
+  beforeEach(() => {
+    fake = createFakeRazorpayClient();
+    auth = createTestAuth(fake);
+  });
+
+  it("links a created order to the caller's customer and protects it", async () => {
+    const alice = await signUpAndGetSession(auth, "alice@example.com");
+    const bob = await signUpAndGetSession(auth, "bob@example.com");
+    expect(alice.customerId).toBe("cust_1");
+    expect(bob.customerId).toBe("cust_2");
+
+    fake.calls.length = 0;
+    const created = await auth.api.createRazorpayOrder({
+      body: { amount: 1000, currency: "INR" },
+      headers: { cookie: alice.cookie },
+    });
+
+    expect(created.customer_id).toBe("cust_1");
+
+    const fetched = await auth.api.getRazorpayOrder({
+      query: { id: created.id },
+      headers: { cookie: alice.cookie },
+    });
+    expect(fetched.id).toBe(created.id);
+
+    await expect(
+      auth.api.getRazorpayOrder({
+        query: { id: created.id },
+        headers: { cookie: bob.cookie },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("allows capture/refund of a payment linked through its order", async () => {
+    const alice = await signUpAndGetSession(auth, "alice@example.com");
+    const bob = await signUpAndGetSession(auth, "bob@example.com");
+
+    const created = await auth.api.createRazorpayOrder({
+      body: { amount: 1000, currency: "INR" },
+      headers: { cookie: alice.cookie },
+    });
+
+    fake.payments.set("pay_new", {
+      id: "pay_new",
+      entity: "payment",
+      amount: 1000,
+      currency: "INR",
+      status: "captured",
+      order_id: created.id,
+      customer_id: null,
+      method: "card",
+      captured: true,
+      amount_refunded: 0,
+      refund_status: null,
+      notes: {},
+      created_at: 0,
+    });
+
+    fake.calls.length = 0;
+    const captured = await auth.api.captureRazorpayPayment({
+      body: { paymentId: "pay_new", amount: 1000, currency: "INR" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(captured.id).toBe("pay_new");
+    expect(
+      fake.calls.some(
+        ([method, id]) => method === "paymentCapture" && id === "pay_new",
+      ),
+    ).toBe(true);
+
+    await expect(
+      auth.api.captureRazorpayPayment({
+        body: { paymentId: "pay_new", amount: 1000, currency: "INR" },
+        headers: { cookie: bob.cookie },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("creates and links a customer when the user has none", async () => {
+    const noCustomerAuth = createTestAuth(fake, false);
+    const alice = await signUpAndGetSession(
+      noCustomerAuth,
+      "nocus@example.com",
+    );
+    expect(alice.customerId).toBeUndefined();
+
+    const created = await noCustomerAuth.api.createRazorpayOrder({
+      body: { amount: 1000, currency: "INR" },
+      headers: { cookie: alice.cookie },
+    });
+    expect(created.customer_id).toBeTruthy();
+
+    const fetched = await noCustomerAuth.api.getRazorpayOrder({
+      query: { id: created.id },
+      headers: { cookie: alice.cookie },
+    });
+    expect(fetched.id).toBe(created.id);
   });
 });

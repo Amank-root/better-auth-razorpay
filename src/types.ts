@@ -852,6 +852,7 @@ export type VerifyRazorpayPaymentInput = {
 export type RazorpayOrderResponse = {
   id: string;
   entity: string;
+  customer_id: string | null;
   amount: number;
   amountPaid: number;
   amountDue: number;
