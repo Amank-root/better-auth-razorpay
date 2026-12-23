@@ -38,6 +38,7 @@ export const RAZORPAY_ERROR_CODES = {
   OFFER_LINK_FAILED: "Failed to link offer to subscription",
   OFFER_DELETE_FAILED: "Failed to delete offer from subscription",
   CUSTOMER_EDIT_FAILED: "Failed to edit customer details",
+  INVALID_CUSTOMER_SCOPE: "Invalid customer scope",
   PENDING_UPDATE_NOT_FOUND: "No pending update found for subscription",
   PENDING_UPDATE_CANCEL_FAILED: "Failed to cancel pending update",
   SUBSCRIPTION_RESTORE_FAILED: "Failed to restore subscription",

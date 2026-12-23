@@ -1,11 +1,16 @@
 import { createAuthMiddleware } from "@better-auth/core/api";
+import type { GenericEndpointContext } from "@better-auth/core";
 import { sessionMiddleware } from "better-auth/api";
+import type { User } from "@better-auth/core/db";
+import type { Organization } from "better-auth/plugins/organization";
 import { RAZORPAY_ERROR_CODES } from "./error-codes";
 import type {
   AuthorizeReferenceAction,
   CustomerType,
   RazorpayCtxSession,
+  Subscription,
   SubscriptionOptions,
+  WithRazorpayCustomerId,
 } from "./types";
 import { createAPIError } from "./utils";
 
@@ -20,6 +25,139 @@ export const razorpaySessionMiddleware = createAuthMiddleware(
     };
   },
 );
+
+// ─── Customer ownership ──────────────────────────────────────────────────────
+
+type CustomerAccessOptions = {
+  /**
+   * Which actor's customer namespace the caller is operating in. Defaults to
+   * the end user; organization scopes are only allowed when the organization
+   * integration is enabled.
+   */
+  customerType?: CustomerType | undefined;
+  organizationEnabled?: boolean | undefined;
+  subscriptionEnabled?: boolean | undefined;
+};
+
+/**
+ * Return every Razorpay customer ID the caller is allowed to access.
+ *
+ * A user may access their own customer plus any customer attached to one of
+ * their subscriptions (the customer ID is not always written back to the user
+ * record). Organization scopes resolve to the active organization's customer
+ * and require the caller to be a member of it.
+ */
+export async function getActorCustomerIds(
+  ctx: GenericEndpointContext,
+  options: CustomerAccessOptions = {},
+): Promise<string[]> {
+  const session = ctx.context.session as RazorpayCtxSession | null;
+  if (!session?.user) return [];
+
+  const customerType = options.customerType ?? "user";
+  const customerIds = new Set<string>();
+
+  if (customerType === "organization") {
+    const organizationId = session.session.activeOrganizationId;
+    if (!organizationId || !options.organizationEnabled) return [];
+
+    const membership = await ctx.context.adapter.findOne({
+      model: "organizationMember",
+      where: [
+        { field: "organizationId", value: organizationId },
+        { field: "userId", value: session.user.id },
+      ],
+    });
+    if (!membership) return [];
+
+    const organization = await ctx.context.adapter.findOne<
+      Organization & WithRazorpayCustomerId
+    >({
+      model: "organization",
+      where: [{ field: "id", value: organizationId }],
+    });
+    if (organization?.razorpayCustomerId) {
+      customerIds.add(organization.razorpayCustomerId);
+    }
+  } else {
+    const user = await ctx.context.adapter.findOne<
+      User & WithRazorpayCustomerId
+    >({
+      model: "user",
+      where: [{ field: "id", value: session.user.id }],
+    });
+    if (user?.razorpayCustomerId) {
+      customerIds.add(user.razorpayCustomerId);
+    }
+  }
+
+  if (options.subscriptionEnabled) {
+    const referenceId =
+      customerType === "organization"
+        ? session.session.activeOrganizationId
+        : session.user.id;
+
+    if (referenceId) {
+      const subscriptions = await ctx.context.adapter.findMany<Subscription>({
+        model: "subscription",
+        where: [{ field: "referenceId", value: referenceId }],
+      });
+      for (const subscription of subscriptions) {
+        if (subscription.razorpayCustomerId) {
+          customerIds.add(subscription.razorpayCustomerId);
+        }
+      }
+    }
+  }
+
+  return [...customerIds];
+}
+
+/**
+ * Throw a not-found error when the requested Razorpay customer does not belong
+ * to the caller. Returning 404 (rather than 403) avoids confirming whether a
+ * customer ID exists on the merchant account.
+ */
+export async function assertCustomerAccess(
+  ctx: GenericEndpointContext,
+  customerId: string,
+  options: CustomerAccessOptions = {},
+): Promise<void> {
+  const customerIds = await getActorCustomerIds(ctx, options);
+  if (!customerIds.includes(customerId)) {
+    throw createAPIError("NOT_FOUND", RAZORPAY_ERROR_CODES.CUSTOMER_NOT_FOUND);
+  }
+}
+
+/**
+ * Persist a newly created customer on the caller's user/org record so the rest
+ * of the customer endpoints can manage it.
+ */
+export async function linkActorCustomer(
+  ctx: GenericEndpointContext,
+  customerId: string,
+  options: CustomerAccessOptions,
+): Promise<void> {
+  const session = ctx.context.session as RazorpayCtxSession | null;
+  if (!session?.user) return;
+
+  if (options.customerType === "organization") {
+    const organizationId = session.session.activeOrganizationId;
+    if (!organizationId) return;
+    await ctx.context.adapter.update({
+      model: "organization",
+      update: { razorpayCustomerId: customerId },
+      where: [{ field: "id", value: organizationId }],
+    });
+    return;
+  }
+
+  await ctx.context.adapter.update({
+    model: "user",
+    update: { razorpayCustomerId: customerId },
+    where: [{ field: "id", value: session.user.id }],
+  });
+}
 
 export const referenceMiddleware = (
   subscriptionOptions: SubscriptionOptions,

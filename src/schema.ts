@@ -106,6 +106,7 @@ export const user = {
       razorpayCustomerId: {
         type: "string",
         required: false,
+        input: false,
       },
     },
   },
@@ -117,6 +118,7 @@ export const organization = {
       razorpayCustomerId: {
         type: "string",
         required: false,
+        input: false,
       },
     },
   },

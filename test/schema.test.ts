@@ -61,6 +61,10 @@ describe("user schema", () => {
     expect(user.user.fields.razorpayCustomerId.type).toBe("string");
     expect(user.user.fields.razorpayCustomerId.required).toBe(false);
   });
+
+  it("does not accept razorpayCustomerId from user input", () => {
+    expect(user.user.fields.razorpayCustomerId.input).toBe(false);
+  });
 });
 
 describe("organization schema", () => {
@@ -68,6 +72,12 @@ describe("organization schema", () => {
     expect(organization.organization.fields.razorpayCustomerId).toBeDefined();
     expect(organization.organization.fields.razorpayCustomerId.type).toBe(
       "string",
+    );
+  });
+
+  it("does not accept razorpayCustomerId from organization input", () => {
+    expect(organization.organization.fields.razorpayCustomerId.input).toBe(
+      false,
     );
   });
 });
