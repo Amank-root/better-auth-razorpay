@@ -8,6 +8,7 @@ import type {
   AuthorizeReferenceAction,
   CustomerType,
   RazorpayCtxSession,
+  RazorpayOptions,
   Subscription,
   SubscriptionOptions,
   WithRazorpayCustomerId,
@@ -157,6 +158,112 @@ export async function linkActorCustomer(
     update: { razorpayCustomerId: customerId },
     where: [{ field: "id", value: session.user.id }],
   });
+}
+
+// ─── Invoice / payment / order ownership ─────────────────────────────────────
+
+export function getCustomerAccessOptions(
+  options: RazorpayOptions,
+  customerType: CustomerType = "user",
+): CustomerAccessOptions {
+  return {
+    customerType,
+    organizationEnabled: !!options.organization?.enabled,
+    subscriptionEnabled: !!options.subscription?.enabled,
+  };
+}
+
+export async function getAllowedCustomerIds(
+  ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  customerType: CustomerType = "user",
+): Promise<Set<string>> {
+  return new Set(
+    await getActorCustomerIds(ctx, getCustomerAccessOptions(options, customerType)),
+  );
+}
+
+/**
+ * Fetch a Razorpay entity and verify that it belongs to one of the caller's
+ * customers. Invoices and payments carry the owning customer ID, so this works
+ * without a local mapping. Missing and foreign resources both return 404 so we
+ * do not leak whether an ID exists.
+ */
+export async function assertCustomerOwnedEntity<
+  T extends { customer_id?: string | null },
+>(
+  ctx: GenericEndpointContext,
+  options: RazorpayOptions,
+  resourceId: string,
+  fetchResource: (resourceId: string) => Promise<T>,
+  notFoundCode: string,
+  customerType: CustomerType = "user",
+): Promise<T> {
+  const customerIds = await getAllowedCustomerIds(ctx, options, customerType);
+
+  let resource: T;
+  try {
+    resource = await fetchResource(resourceId);
+  } catch {
+    throw createAPIError("NOT_FOUND", notFoundCode);
+  }
+
+  if (!resource?.customer_id || !customerIds.has(resource.customer_id)) {
+    throw createAPIError("NOT_FOUND", notFoundCode);
+  }
+
+  return resource;
+}
+
+export function assertInvoiceAccess(
+  ctx: GenericEndpointContext,
+  invoiceId: string,
+  options: RazorpayOptions,
+): Promise<any> {
+  return assertCustomerOwnedEntity(
+    ctx,
+    options,
+    invoiceId,
+    (id) => (options.razorpayClient!.invoices as any).fetch(id),
+    RAZORPAY_ERROR_CODES.INVOICE_NOT_FOUND,
+  );
+}
+
+export function assertPaymentAccess(
+  ctx: GenericEndpointContext,
+  paymentId: string,
+  options: RazorpayOptions,
+): Promise<any> {
+  return assertCustomerOwnedEntity(
+    ctx,
+    options,
+    paymentId,
+    (id) => (options.razorpayClient!.payments as any).fetch(id),
+    RAZORPAY_ERROR_CODES.PAYMENT_NOT_FOUND,
+  );
+}
+
+export function assertOrderAccess(
+  ctx: GenericEndpointContext,
+  orderId: string,
+  options: RazorpayOptions,
+): Promise<any> {
+  return assertCustomerOwnedEntity(
+    ctx,
+    options,
+    orderId,
+    (id) => (options.razorpayClient!.orders as any).fetch(id),
+    RAZORPAY_ERROR_CODES.ORDER_NOT_FOUND,
+  );
+}
+
+export function filterOwnedCustomerRecords<T extends { customer_id?: string | null }>(
+  items: T[],
+  customerIds: Set<string>,
+): T[] {
+  return items.filter(
+    (item) => !!item.customer_id && customerIds.has(item.customer_id),
+  );
 }
 
 export const referenceMiddleware = (
